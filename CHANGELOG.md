@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.20261202.1] - 2026-12-02
+
+### Added
+- Add `cephx_keyring` module to inspect Ceph keyrings and fingerprint keys without exposing them, for use in key rotation (osism/ansible-playbooks#602)
+- Add Python lint (flake8, black) and unit test jobs to CI (osism/ansible-playbooks#602)
+- Add validate-ceph-keys to check cephx key rotation for pending keys, old key types, monitor and checkout consistency, and guests still running on old keys (osism/ansible-playbooks#602)
+- Add tasks to stage and rotate cephx entity keys and write them to the manager's configuration checkout (osism/ansible-playbooks#603)
+- Add `cephadm-rotate-keys` play to rotate cephx keys for OpenStack services and client.admin, with staging, distribution to monitors and the configuration checkout, and safety checks before any key change (osism/ansible-playbooks#603)
+- cephadm-rotate-keys: rotate crash, RGW and bootstrap keys, redeploying their daemons as needed (osism/ansible-playbooks#603)
+- Add lockbox key rotation to cephadm-rotate-keys for encrypted OSDs (osism/ansible-playbooks#603)
+
+### Changed
+- Pull the Ceph image in its own cephadm-bootstrap task so download time is no longer hidden inside the cephadm extraction step (osism/ansible-playbooks#600)
+- Share copy-ceph-keys' keyring paths via a vars file so other plays can reuse them (osism/ansible-playbooks#602)
+
+### Fixed
+- Let the fire-and-forget reboot/halt job outlive its own sleep so `osism apply reboot`/`halt` actually reboot or halt nodes on ansible-core 2.19+ (osism/ansible-playbooks#598)
+- Fix KeyError when rgw-validator reports an S3 ClientError, and remove unused global declarations flagged by flake8 (osism/ansible-playbooks#599, osism/ansible-playbooks#601)
+- Only enable strict cluster-health validation in validate-ceph-mons when `ceph_validate_strict` is true, not merely defined (osism/ansible-playbooks#602)
+- Ceph: fix keyrings written to monitor hosts being unreadable by clients while a key rotation is staged, and avoid overwriting the client.admin keyring that cephadm manages during a rotation (osism/ansible-playbooks#603)
+- Fix wait-for-connection failing fast instead of waiting when a host is not yet reachable (osism/ansible-playbooks#604)
+
 ## [v0.20261111.0] - 2026-11-11
 
 ### Added
