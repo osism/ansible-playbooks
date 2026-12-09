@@ -15,6 +15,7 @@ from cephx_rotate import (
     cephx_rotate_min_age,
     cephx_rotate_openstack_names,
     cephx_rotate_plan,
+    cephx_rotate_preferred_type,
     cephx_rotate_read_refusal,
     cephx_rotate_skipped,
     cephx_rotate_tokens,
@@ -142,6 +143,7 @@ def test_filters_registered():
         "cephx_rotate_classes_asked",
         "cephx_rotate_openstack_names",
         "cephx_rotate_read_refusal",
+        "cephx_rotate_preferred_type",
         "cephx_rotate_classify",
         "cephx_rotate_skipped",
         "cephx_rotate_class_refusal",
@@ -402,7 +404,11 @@ def test_read_orch_ps():
 
 @pytest.mark.parametrize(
     "name, cmd, first",
-    [("osd_ls", "ceph osd ls", "["), ("osd_dump", "ceph osd dump", "{")],
+    [
+        ("osd_ls", "ceph osd ls", "["),
+        ("osd_dump", "ceph osd dump", "{"),
+        ("mon_dump", "ceph mon dump", "{"),
+    ],
 )
 def test_read_osd_ls_and_dump(name, cmd, first):
     assert cephx_rotate_read_refusal(name, {"skipped": True, "changed": False}) == ""
@@ -416,6 +422,49 @@ def test_read_osd_ls_and_dump(name, cmd, first):
     assert cephx_rotate_read_refusal(name, {"rc": 2, "stdout": "", "stderr": ""}) == (
         cmd + " failed (rc 2). Nothing was changed."
     )
+
+
+def test_preferred_type():
+    # The type the monitors give a new key (ceph auth rotate and
+    # get-or-create-pending use auth_preferred_cipher; 1 aes, 2 aes256k).
+    def mon_dump(name, value):
+        return json.dumps(
+            {"epoch": 3, "auth_preferred_cipher": {"name": name, "value": value}}
+        )
+
+    assert cephx_rotate_preferred_type(mon_dump("aes256k", 2)) == 2
+    assert cephx_rotate_preferred_type(mon_dump("aes", 1)) == 1
+    # A monitor map without it (before Tentacle) is decoded by Ceph as aes.
+    assert cephx_rotate_preferred_type('{"epoch": 3}') == 1
+
+
+@pytest.mark.parametrize(
+    "stdout, message",
+    [
+        ("", "ceph mon dump: did not print JSON"),
+        ("[]", "ceph mon dump: did not print a JSON object"),
+        (
+            '{"auth_preferred_cipher": 2}',
+            "ceph mon dump: unexpected auth_preferred_cipher",
+        ),
+        (
+            '{"auth_preferred_cipher": {"name": "aes256k"}}',
+            "ceph mon dump: unexpected auth_preferred_cipher",
+        ),
+        (
+            '{"auth_preferred_cipher": {"value": "2"}}',
+            "ceph mon dump: unexpected auth_preferred_cipher",
+        ),
+        (
+            '{"auth_preferred_cipher": {"value": true}}',
+            "ceph mon dump: unexpected auth_preferred_cipher",
+        ),
+    ],
+)
+def test_preferred_type_unexpected_fails_closed(stdout, message):
+    with pytest.raises(AnsibleFilterError) as e:
+        cephx_rotate_preferred_type(stdout)
+    assert str(e.value) == message
 
 
 def test_read_osd_find():

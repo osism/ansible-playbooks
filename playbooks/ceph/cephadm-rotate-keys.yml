@@ -34,7 +34,10 @@
 #   ceph_rotate_keys_min_age: hours (a whole number), default 24. No new
 #     key is made for an entity whose active key is younger; its files are
 #     written again with the key in force. An entity with a pending key is
-#     never skipped: its rotation is in progress. 0 disables the check.
+#     never skipped: its rotation is in progress. Nor is an entity whose key
+#     is of another type than the monitors make (auth_preferred_cipher, for
+#     example an aes key once aes256k is preferred): no rotation by this
+#     play left it. 0 disables the check.
 #
 # The keys of crash, RGW and bootstrap never leave Ceph: they are rotated
 # (the new key is active at once), and the daemons that use them are
@@ -155,6 +158,31 @@
         _rotate_keys_pending: "{{ _entities | dict2items | selectattr('value.pending') | map(attribute='key') | list }}"
       vars:
         _entities: "{{ _rotate_keys_auth_export.stdout | cephx_auth_export }}"
+
+    # The type of the keys the monitors make (auth_preferred_cipher): a key
+    # of another type was not made by a rotation under the current
+    # preference, so ceph_rotate_keys_min_age does not hold it back.
+    - name: Read the monitor map
+      ansible.builtin.command:
+        cmd: ceph mon dump -f json
+      register: _rotate_keys_mon_dump
+      changed_when: false
+      # Judged by the next task, which masks stderr.
+      failed_when: false
+      no_log: true
+
+    - name: Fail if the monitor map cannot be read
+      ansible.builtin.fail:
+        msg: "{{ _refusal }}"
+      vars:
+        _refusal: "{{ 'mon_dump' | cephx_rotate_read_refusal(_rotate_keys_mon_dump) }}"
+      when: _refusal | length > 0
+
+    - name: Note the type of the keys the monitors make
+      ansible.builtin.set_fact:
+        _rotate_keys_input: >-
+          {{ _rotate_keys_input
+             | combine({'preferred_type': _rotate_keys_mon_dump.stdout | cephx_rotate_preferred_type}) }}
 
     # The crash and RGW daemons, for their keywords and entities: a daemon
     # crash.<host> uses client.crash.<host>, rgw.<id> uses client.rgw.<id>.
