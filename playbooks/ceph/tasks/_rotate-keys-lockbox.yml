@@ -7,7 +7,7 @@
 # Input:
 #   _rotate_keys_entity: {name, osd, host}: client.osd-lockbox.<osd_fsid>,
 #     the OSD's id and its host.
-#   _rotate_keys_input (min_age): as in the play.
+#   _rotate_keys_input (min_age, preferred_type): as in the play.
 #
 # The OSD is restarted when its entity has a pending key, whether or not a
 # copy changed in this run: a pending key means the OSD has not started with
@@ -36,6 +36,7 @@
     _set_entity_key_name: "{{ _rotate_keys_entity.name }}"
     _set_entity_key_mode: stage
     _set_entity_key_min_age: "{{ _rotate_keys_input.min_age }}"
+    _set_entity_key_preferred_type: "{{ _rotate_keys_input.preferred_type }}"
 
 - name: Note the staging of {{ _rotate_keys_entity.name }}
   ansible.builtin.set_fact:

@@ -21,6 +21,12 @@
 #                            In stage mode an entity with a pending key is never
 #                            skipped: its rotation is in progress
 #                            (already_staged).
+#   _set_entity_key_preferred_type: the type of the keys the monitors make
+#                            (auth_preferred_cipher; 1 aes, 2 aes256k). The
+#                            minimum age holds back only a key of this type:
+#                            one of another type was not made by a rotation
+#                            under the current preference, for example an aes
+#                            key created shortly before aes256k was preferred.
 #
 # Output (_set_entity_key_result):
 #   name, action (staged | already_staged | rotated | skipped_recent), and
@@ -67,13 +73,15 @@
   # The result carries the key.
   no_log: true
 
-# A pending key is never skipped; otherwise the active key's age decides.
+# A pending key is never skipped, nor an active key of another type than
+# the monitors make; otherwise the active key's age decides.
 - name: Decide what to do for {{ _set_entity_key_name }}
   ansible.builtin.set_fact:
     _set_entity_key_pending: "{{ _set_entity_key_current.has_pending | bool }}"
     _set_entity_key_recent: >-
       {{ not _set_entity_key_current.has_pending | bool
          and _set_entity_key_min_age | int > 0
+         and _set_entity_key_current.key_type | int == _set_entity_key_preferred_type | int
          and (now().timestamp() | int) - _set_entity_key_current.key_created | int
              < _set_entity_key_min_age | int * 3600 }}
 

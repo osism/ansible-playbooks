@@ -262,6 +262,7 @@ READS = {
     "osd_ls": lambda r: _read_one("ceph osd ls", r, _starts("[")),
     "osd_find": _read_osd_find,
     "osd_dump": lambda r: _read_one("ceph osd dump", r, _starts("{")),
+    "mon_dump": lambda r: _read_one("ceph mon dump", r, _starts("{")),
     "lvs": lambda r: _read_loop(r, "lvs", "lvs on %s", "{"),
 }
 
@@ -272,6 +273,21 @@ def cephx_rotate_read_refusal(name, result):
     if name not in READS:
         raise AnsibleFilterError("cephx_rotate_read_refusal: no read %s" % name)
     return READS[name](result)
+
+
+def cephx_rotate_preferred_type(stdout):
+    """The type of the keys the monitors make (`ceph mon dump -f json`):
+    auth_preferred_cipher, which ceph auth rotate and ceph auth
+    get-or-create-pending use (1 aes, 2 aes256k). A monitor map without it
+    is decoded by Ceph as aes (MonMap::decode)."""
+    what = "ceph mon dump"
+    monmap = _records(stdout, what, dict, {})
+    if "auth_preferred_cipher" not in monmap:
+        return 1
+    cipher = monmap["auth_preferred_cipher"]
+    if not (isinstance(cipher, Mapping) and _is(cipher.get("value"), int)):
+        raise AnsibleFilterError("%s: unexpected auth_preferred_cipher" % what)
+    return cipher["value"]
 
 
 # Stage 2: what the reads found
@@ -813,6 +829,7 @@ class FilterModule:
                 cephx_rotate_classes_asked,
                 cephx_rotate_openstack_names,
                 cephx_rotate_read_refusal,
+                cephx_rotate_preferred_type,
                 cephx_rotate_classify,
                 cephx_rotate_skipped,
                 cephx_rotate_class_refusal,

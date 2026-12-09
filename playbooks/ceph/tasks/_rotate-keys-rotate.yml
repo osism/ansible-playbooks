@@ -7,7 +7,7 @@
 #   _rotate_keys_group: {names, class, daemons, one_at_a_time}: the entities
 #     to rotate, their class, their daemons ({daemon, host, entity}; none for
 #     bootstrap) and whether the daemons go one at a time.
-#   _rotate_keys_input (min_age): as in the play.
+#   _rotate_keys_input (min_age, preferred_type): as in the play.
 #
 # Output: one entry per entity appended to _rotate_keys_done, {name, class,
 # action, checkout ([]), monitors (false), redeployed, kept}: the action of
@@ -29,6 +29,7 @@
     _set_entity_key_name: "{{ _rotate_keys_name }}"
     _set_entity_key_mode: rotate
     _set_entity_key_min_age: "{{ _rotate_keys_input.min_age }}"
+    _set_entity_key_preferred_type: "{{ _rotate_keys_input.preferred_type }}"
   loop: "{{ _rotate_keys_group.names }}"
   loop_control:
     loop_var: _rotate_keys_name

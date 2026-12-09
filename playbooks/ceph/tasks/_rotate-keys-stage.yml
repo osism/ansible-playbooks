@@ -7,7 +7,7 @@
 #
 # Input:
 #   _rotate_keys_entity:  {name, class}, class openstack or admin.
-#   _rotate_keys_input (min_age), openstack_keys: as in the play.
+#   _rotate_keys_input (min_age, preferred_type), openstack_keys: as in the play.
 #
 # Output: one entry appended to _rotate_keys_done, {name, class, action,
 # checkout, monitors}: the action of _set-entity-key.yml, the checkout paths written
@@ -28,6 +28,7 @@
     _set_entity_key_name: "{{ _rotate_keys_entity.name }}"
     _set_entity_key_mode: stage
     _set_entity_key_min_age: "{{ _rotate_keys_input.min_age }}"
+    _set_entity_key_preferred_type: "{{ _rotate_keys_input.preferred_type }}"
 
 - name: Note the staging of {{ _rotate_keys_entity.name }}
   ansible.builtin.set_fact:
