@@ -35,8 +35,9 @@
 #   active keyring so that distribution can still complete. The keyring carries
 #   the key: never print it.
 #
-# Each call also appends {name, action}, without the keyring, to
-# _set_entity_key_results.
+# Each call also appends {name, action, type}, without the keyring, to
+# _set_entity_key_results: type is that of the key in force next (1 aes,
+# 2 aes256k).
 #
 # Every task that carries a key has no_log: true. A command is judged by a
 # separate task, so that a failure can show rc and stderr; stderr only through
@@ -230,8 +231,11 @@
       keyring: "{{ (_set_entity_key_final if _set_entity_key_cmd | length > 0 else _set_entity_key_current).normalised_lines | join('\n') ~ '\n' }}"
     _set_entity_key_results: >-
       {{ _set_entity_key_results | default([])
-         + [{'name': _set_entity_key_name, 'action': _action}] }}
+         + [{'name': _set_entity_key_name, 'action': _action,
+             'type': (_inspected.pending_type if _inspected.has_pending | bool
+                      else _inspected.key_type) | int}] }}
   vars:
+    _inspected: "{{ _set_entity_key_final if _set_entity_key_cmd | length > 0 else _set_entity_key_current }}"
     _action: >-
       {{ 'already_staged' if _set_entity_key_pending | bool
          else 'skipped_recent' if _set_entity_key_recent | bool

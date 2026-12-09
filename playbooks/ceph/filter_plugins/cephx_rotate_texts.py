@@ -1,6 +1,6 @@
 """The texts of cephadm-rotate-keys once keys change: the failure message
-of the rescue (cephx_rotate_failure) and the summary with the next steps
-(cephx_rotate_summary).
+of the rescue (cephx_rotate_failure), the summary with the next steps
+(cephx_rotate_summary) and the closing warning (cephx_rotate_warning).
 
 Both read the entries of _rotate_keys_done, one per entity handled, as the
 task files write them:
@@ -427,6 +427,70 @@ def cephx_rotate_summary(done, ctx):
     return _per_entity(done, ctx) + _next_steps(done, ctx)
 
 
+# The closing warning
+
+KEY_TYPES = {1: "aes", 2: "aes256k"}
+WARN_YOUNG = (
+    "No new key for %s: the active key is younger than %d hours "
+    "(ceph_rotate_keys_min_age). That is expected when that key came from "
+    "an earlier run, for example when this run continues a failed one. To "
+    "give a new key anyway, run the same command again with "
+    "-e ceph_rotate_keys_min_age=0."
+)
+WARN_OLD = (
+    "The key in force next of %s is of type %s, not %s, the type the "
+    "monitors make (auth_preferred_cipher): it was staged before that "
+    "changed. Once it is committed (see the next steps), run the same "
+    "command again to replace it."
+)
+WARN_OLD_COMMITTED = (
+    "The key of %s is of type %s, not %s, the type the monitors make "
+    "(auth_preferred_cipher): it was staged before that changed and "
+    "committed in this run. Run the same command again to replace it."
+)
+
+
+def _type_name(t):
+    return KEY_TYPES.get(t, "type %s" % t)
+
+
+def cephx_rotate_warning(results, ctx):
+    """The warning after the summary, '' without one: the entities that got
+    no new key for their age, and those whose key in force next is not of
+    the type the monitors make (a pending key staged before
+    auth_preferred_cipher changed: already_staged keeps it).
+
+    results: _set_entity_key_results, {name, action, type} per call, the
+    last for an entity its state. ctx: min_age, preferred_type (ints), done
+    (_rotate_keys_done): a lockbox entry with a commit (start or play) had
+    its pending key committed in this run, so it can be replaced at once.
+    """
+    last = {}
+    for r in results:
+        last[r["name"]] = r
+    entries = [last[n] for n in last]
+    young = [r["name"] for r in entries if r["action"] == "skipped_recent"]
+    old = [r for r in entries if r["type"] != ctx["preferred_type"]]
+    out = []
+    if young:
+        out.append(WARN_YOUNG % (_join(young), ctx["min_age"]))
+    committed = [
+        d["name"] for d in ctx["done"] if d["class"] == "lockbox" and d["commit"]
+    ]
+    for text, now in ((WARN_OLD, False), (WARN_OLD_COMMITTED, True)):
+        these = [r for r in old if (r["name"] in committed) == now]
+        for t in dict.fromkeys(r["type"] for r in these):
+            out.append(
+                text
+                % (
+                    _join(r["name"] for r in these if r["type"] == t),
+                    _type_name(t),
+                    _type_name(ctx["preferred_type"]),
+                )
+            )
+    return " ".join(out)
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -434,5 +498,6 @@ class FilterModule:
             for f in (
                 cephx_rotate_failure,
                 cephx_rotate_summary,
+                cephx_rotate_warning,
             )
         }
