@@ -10,6 +10,7 @@ from cephx_rotate_texts import (
     FilterModule,
     cephx_rotate_failure,
     cephx_rotate_summary,
+    cephx_rotate_warning,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -758,4 +759,129 @@ def test_filter_module():
     assert {k: f.__wrapped__ for k, f in FilterModule().filters().items()} == {
         "cephx_rotate_failure": cephx_rotate_failure,
         "cephx_rotate_summary": cephx_rotate_summary,
+        "cephx_rotate_warning": cephx_rotate_warning,
     }
+
+
+# The closing warning
+
+
+def res(name, action="rotated", type_=2):
+    return {"name": name, "action": action, "type": type_}
+
+
+def wctx(min_age=24, preferred_type=2, done=()):
+    return {"min_age": min_age, "preferred_type": preferred_type, "done": list(done)}
+
+
+YOUNG = (
+    "No new key for %s: the active key is younger than %d hours"
+    " (ceph_rotate_keys_min_age). That is expected when that key came from"
+    " an earlier run, for example when this run continues a failed one. To"
+    " give a new key anyway, run the same command again with"
+    " -e ceph_rotate_keys_min_age=0."
+)
+OLD = (
+    "The key in force next of %s is of type %s, not %s, the type the"
+    " monitors make (auth_preferred_cipher): it was staged before that"
+    " changed. Once it is committed (see the next steps), run the same"
+    " command again to replace it."
+)
+
+
+def test_warning_none():
+    assert cephx_rotate_warning([], wctx()) == ""
+    assert (
+        cephx_rotate_warning(
+            [res("client.crash.node-0"), res("client.glance", "staged")], wctx()
+        )
+        == ""
+    )
+
+
+def test_warning_skipped_recent():
+    out = cephx_rotate_warning(
+        [
+            res("client.crash.node-0", "skipped_recent"),
+            res("client.crash.node-1"),
+            res("client.glance", "skipped_recent"),
+        ],
+        wctx(12),
+    )
+    assert out == YOUNG % ("client.crash.node-0, client.glance", 12)
+
+
+def test_warning_old_type_pending():
+    # An already staged pending key keeps the type it was staged with.
+    out = cephx_rotate_warning(
+        [res("client.glance", "already_staged", 1), res("client.nova", "staged")],
+        wctx(),
+    )
+    assert out == OLD % ("client.glance", "aes", "aes256k")
+
+
+OLD_COMMITTED = (
+    "The key of %s is of type %s, not %s, the type the monitors make"
+    " (auth_preferred_cipher): it was staged before that changed and"
+    " committed in this run. Run the same command again to replace it."
+)
+
+
+def test_warning_old_type_lockbox_committed_in_the_run():
+    # A lockbox key already staged is committed by its OSD's restart (or by
+    # the play) in the same run: it can be replaced at once. An OpenStack
+    # key waits for its next steps.
+    done = [
+        lockbox(0, "already_staged", False, True, "start"),
+        lockbox(1, "already_staged", False, True, "play"),
+        staged("client.glance", "already_staged"),
+    ]
+    out = cephx_rotate_warning(
+        [
+            res(L0, "already_staged", 1),
+            res(L1, "already_staged", 1),
+            res("client.glance", "already_staged", 1),
+        ],
+        wctx(done=done),
+    )
+    assert out == (
+        OLD % ("client.glance", "aes", "aes256k")
+        + " "
+        + OLD_COMMITTED % (L0 + ", " + L1, "aes", "aes256k")
+    )
+
+
+def test_warning_both_and_unknown_type_name():
+    out = cephx_rotate_warning(
+        [
+            res("client.cinder", "already_staged", 7),
+            res("client.bootstrap-osd", "skipped_recent"),
+        ],
+        wctx(),
+    )
+    assert out == (
+        YOUNG % ("client.bootstrap-osd", 24)
+        + " "
+        + OLD % ("client.cinder", "type 7", "aes256k")
+    )
+
+
+def test_warning_last_action_counts():
+    # A group's entity is noted once per call; its last action is its state.
+    out = cephx_rotate_warning(
+        [res("client.rgw.a", "skipped_recent", 1), res("client.rgw.a")], wctx()
+    )
+    assert out == ""
+
+
+def test_warning_aes_preferred():
+    # Before the aes256k move every key is aes, the preferred type.
+    assert cephx_rotate_warning([res("client.glance", "staged", 1)], wctx(24, 1)) == ""
+
+
+def test_warning_missing_field_raises():
+    with pytest.raises(AnsibleFilterError) as e:
+        FilterModule().filters()["cephx_rotate_warning"](
+            [{"name": "client.glance", "action": "staged"}], wctx()
+        )
+    assert str(e.value) == "cephx_rotate_warning: unexpected input (KeyError)"

@@ -594,3 +594,16 @@
                'mons': groups[mon_group_name | default('ceph-mon')] | default([]),
                'services': _cephx_key_services,
                'now': now(utc=true, fmt='%Y-%m-%d %H:%M UTC')}) }}
+
+    # After the summary, as a warning that stands out from it: the keys
+    # that got no new key for their age, and those whose key in force next
+    # is not of the type the monitors make. The run still succeeds: a key
+    # skipped for its age is what running the same command again after a
+    # failed run expects.
+    - name: Warn about keys without a new key of the monitors' type  # noqa osism-fqcn
+      cephx_warning:
+        msg: >-
+          {{ _set_entity_key_results | default([]) | cephx_rotate_warning({
+               'min_age': _rotate_keys_input.min_age,
+               'preferred_type': _rotate_keys_input.preferred_type,
+               'done': _rotate_keys_done | default([])}) }}
