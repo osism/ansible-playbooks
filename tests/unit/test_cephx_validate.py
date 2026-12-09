@@ -1205,8 +1205,8 @@ def tests(**kw):
 
 
 OLD_NOTE = (
-    "No entity's key in force is of the old type aes. Keys of that type are"
-    " listed, but fail the check only with ceph_validate_strict true or when"
+    "Lists the entities whose key in force next is of the old type aes;"
+    " they fail the check only with ceph_validate_strict true or when"
     " auth_allowed_ciphers excludes aes (it %s aes)."
 )
 

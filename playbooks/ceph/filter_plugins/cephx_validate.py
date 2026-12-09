@@ -667,8 +667,8 @@ def cephx_validator_tests(
         {
             "name": "old-key-type",
             "result": "failed" if old and (strict or not aes_allowed) else "passed",
-            "note": "No entity's key in force is of the old type aes. Keys of that type are listed,"
-            " but fail the check only with ceph_validate_strict true or when"
+            "note": "Lists the entities whose key in force next is of the old type aes;"
+            " they fail the check only with ceph_validate_strict true or when"
             " auth_allowed_ciphers excludes aes (it "
             + ("allows" if aes_allowed else "excludes")
             + " aes).",
