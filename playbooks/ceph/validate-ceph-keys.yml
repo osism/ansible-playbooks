@@ -1,9 +1,13 @@
 ---
 # Check that the cephx keys are rotated completely and consistently. Takes no
-# input and changes nothing; it only writes its report:
+# input and changes nothing on its own; it only writes its report:
 #
 #   osism validate ceph-keys
 #   (until python-osism knows it: osism apply validate-ceph-keys)
+#
+# Like any ceph use as client.admin, its first ceph call commits a pending
+# client.admin key that osism apply cephclient installed and nothing has used
+# yet.
 #
 # Runs on the first manager, where `ceph` is the cephclient wrapper. Pending
 # keys and key types come from ceph auth export (ceph auth ls does not show
@@ -12,9 +16,11 @@
 #
 #   pending-keys    No entity has a pending key: a staged rotation is not
 #                   finished. Each one is named with what commits it (the
-#                   service applies of the OpenStack keys, osism apply
-#                   cephclient for client.admin, the start of the OSD for a
-#                   lockbox key).
+#                   service applies of the OpenStack keys, the first use
+#                   after osism apply cephclient for client.admin, the start
+#                   of the OSD for a lockbox key). That first use can be this
+#                   play: its first ceph call is made before the export, so
+#                   the export sees the key committed.
 #   old-key-type    Entities whose key in force next is of the old type aes
 #                   (40 characters). Reported; failing only with
 #                   ceph_validate_strict true, as in the other Ceph
@@ -102,6 +108,31 @@
       register: _keys_timestamp
       changed_when: false
 
+    # The first ceph call of the play, made before ceph auth export: when
+    # client.admin has a pending key (osism apply cephclient installed it,
+    # nothing has used it yet), this call commits it, and still sees it as
+    # pending itself; the export after it sees it committed. Read for check
+    # 2: the monitors' auth_allowed_ciphers is in the monitor map (value 1:
+    # aes); a monitor map without it allows aes.
+    - name: Read the monitor map
+      ansible.builtin.command:
+        cmd: ceph mon dump -f json
+      register: _keys_mon_dump
+      changed_when: false
+      # Judged by the next task, which masks stderr.
+      failed_when: false
+      no_log: true
+
+    - name: Fail if the monitor map cannot be read
+      ansible.builtin.fail:
+        msg: >-
+          ceph mon dump
+          {{ _keys_mon_dump | cephx_failed('ceph mon dump') or 'did not print JSON' }}.
+          Nothing was validated.
+      when: >-
+        _keys_mon_dump | cephx_failed('ceph mon dump') | length > 0
+        or (_keys_mon_dump.stdout | trim)[:1] != '{'
+
     # ceph auth ls shows the active key only, never a pending one (Ceph
     # v20.2.5 KeyServer::encode_secrets); auth export has both, as
     # pending_key next to key (KeyRing::encode_formatted).
@@ -165,27 +196,7 @@
           {{ _keys_cluster | cephx_check_pending(_keys_osd_dump, _cephx_key_services,
                                                  openstack_keys | default([])) }}
 
-    # Check 2: old key type. The monitors' auth_allowed_ciphers is in the
-    # monitor map (value 1: aes); a monitor map without it allows aes.
-    - name: Read the monitor map
-      ansible.builtin.command:
-        cmd: ceph mon dump -f json
-      register: _keys_mon_dump
-      changed_when: false
-      # Judged by the next task, which masks stderr.
-      failed_when: false
-      no_log: true
-
-    - name: Fail if the monitor map cannot be read
-      ansible.builtin.fail:
-        msg: >-
-          ceph mon dump
-          {{ _keys_mon_dump | cephx_failed('ceph mon dump') or 'did not print JSON' }}.
-          Nothing was validated.
-      when: >-
-        _keys_mon_dump | cephx_failed('ceph mon dump') | length > 0
-        or (_keys_mon_dump.stdout | trim)[:1] != '{'
-
+    # Check 2: old key type.
     - name: Check for keys of the old type
       ansible.builtin.set_fact:
         _keys_aes_allowed: "{{ _keys_mon_dump.stdout | cephx_aes_allowed }}"
