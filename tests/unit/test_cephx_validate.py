@@ -13,6 +13,7 @@ from cephx_validate import (
     cephx_aes_allowed,
     cephx_auth_get_failed,
     cephx_check_checkout,
+    cephx_check_glance,
     cephx_check_guests,
     cephx_check_monitor,
     cephx_check_old,
@@ -64,6 +65,7 @@ def test_filters_registered():
         cephx_check_checkout,
         cephx_compute_secrets,
         cephx_check_guests,
+        cephx_check_glance,
         cephx_validator_tests,
         cephx_validator_lines,
         cephx_auth_get_failed,
@@ -1181,6 +1183,531 @@ def test_guests_unreachable_and_without_secrets():
     assert guests(comp=[], fps=none, container=none, ps=none) == []
 
 
+# --- glance-copies: client.cinder's keyring in glance-api
+
+GL_HOST = "/etc/kolla/glance-api/ceph/ceph.client.cinder.keyring"
+GL_FPS = {"client.cinder": "fp-cinder"}
+GL_GOOD = {"entity": "client.cinder", "has_pending": False, "key_fp": "fp-cinder"}
+NO_FILE = "cat: /etc/ceph/ceph.client.cinder.keyring: No such file or directory"
+RESTART = (
+    ": glance_api was not restarted since this host's copy changed; restart"
+    " it (docker restart glance_api)"
+)
+
+
+def gl_case(host, exists=True, unreachable=False, host_read=GL_GOOD, container=GL_GOOD):
+    """One glance-api host: its stat, the fingerprint of the host copy (only
+    when it exists) and of the container copy. container: a read (rc 0), a
+    stderr string (rc 1), or a dict with rc and stderr as the item."""
+    if unreachable:
+        return {"item": host, "unreachable": True}, [], []
+    stat = {"item": host, "stat": {"exists": exists}}
+    hfps = []
+    if exists:
+        if host_read is None:
+            hfps.append(
+                {
+                    "item": {"host": host, "ok": False, "msg": "slurp failed"},
+                    "skipped": True,
+                }
+            )
+        else:
+            hfps.append(dict(host_read, item={"host": host, "ok": True}))
+    if isinstance(container, str):
+        cfp = {"item": {"host": host, "rc": 1, "stderr": container}, "skipped": True}
+    elif "rc" in container:
+        cfp = {"item": dict(container, host=host), "skipped": True}
+    else:
+        cfp = dict(container, item={"host": host, "rc": 0, "stderr": ""})
+    return stat, hfps, [cfp]
+
+
+def gl_rows(cases, expected, fps=GL_FPS):
+    return cephx_check_glance(
+        {"results": [c[0] for c in cases]},
+        {"results": [r for c in cases for r in c[1]]},
+        {"results": [r for c in cases for r in c[2]]},
+        fps,
+        expected,
+    )
+
+
+def gl(rows):
+    return [(r["entity"], r["location"], r["result"], r["note"]) for r in rows]
+
+
+def test_glance_not_used():
+    rows = gl_rows([gl_case("g1", exists=False, container=NO_FILE)], False)
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "passed",
+            "not used: glance_cinder_store_ceph_keyrings is off, and neither this"
+            " host nor the glance_api container has client.cinder's keyring",
+        )
+    ]
+    # no glance_api container at all: nothing in it either
+    rows = gl_rows(
+        [
+            gl_case(
+                "g1",
+                exists=False,
+                container={
+                    "rc": 1,
+                    "stderr": "Error"
+                    " response from daemon: No such container: glance_api",
+                },
+            )
+        ],
+        False,
+    )
+    assert rows[0]["result"] == "passed"
+
+
+GL_WORKAROUND = (
+    ". If glance_ceph_backends carries a client.cinder entry (the interim"
+    " workaround for glance's cinder store), glance-api needs this key: set"
+    " glance_cinder_store_ceph_keyrings instead, then osism apply glance."
+    " Otherwise it is a credential glance-api does not need: "
+)
+GL_IN_CONTAINER = (
+    "glance_cinder_store_ceph_keyrings is off, but the glance_api container"
+    " holds client.cinder's keyring (/etc/ceph/ceph.client.cinder.keyring), "
+)
+GL_REMOVE_RESTART = (
+    GL_WORKAROUND + "remove " + GL_HOST + " on this host (kolla leaves it there)"
+    " and restart glance_api"
+)
+
+
+def gl_on_host(found):
+    return (
+        "glance_cinder_store_ceph_keyrings is off, but " + GL_HOST + " is on this"
+        " host (kolla leaves it there), " + found + ", and the next start of"
+        " glance_api loads it" + GL_WORKAROUND + "remove it"
+    )
+
+
+def test_glance_not_used_but_present():
+    rows = gl_rows(
+        [
+            gl_case("g1", exists=False),
+            gl_case("g2", container=NO_FILE),
+            gl_case("g3", host_read=None),
+        ],
+        False,
+    )
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            GL_IN_CONTAINER + "which holds the key in force next" + GL_REMOVE_RESTART,
+        ),
+        (
+            "client.cinder",
+            "g2",
+            "failed",
+            gl_on_host("which holds the key in force next"),
+        ),
+        (
+            "client.cinder",
+            "g3",
+            "failed",
+            GL_IN_CONTAINER + "which holds the key in force next" + GL_REMOVE_RESTART,
+        ),
+    ]
+
+
+def test_glance_not_used_but_present_tells_the_keys_apart():
+    # a workaround site after a rotation: the copies hold the old key
+    k = key()
+    old = dict(GL_GOOD, key_fp="fp-old")
+    rows = gl_rows(
+        [
+            gl_case("g1", container=old),
+            gl_case("g2", host_read=old, container=NO_FILE),
+            gl_case("g3", host_read=None, container=NO_FILE),
+            gl_case("g4", container={"failed": False, "msg": "bad " + k}),
+            gl_case("g5", container=dict(GL_GOOD, entity="client.x")),
+            gl_case("g6", container=dict(GL_GOOD, has_pending=True)),
+        ],
+        False,
+    )
+    other = "which holds another key than the key in force next"
+    assert gl(rows) == [
+        ("client.cinder", "g1", "failed", GL_IN_CONTAINER + other + GL_REMOVE_RESTART),
+        ("client.cinder", "g2", "failed", gl_on_host(other)),
+        (
+            "client.cinder",
+            "g3",
+            "failed",
+            gl_on_host("which cannot be read: slurp failed"),
+        ),
+        (
+            "client.cinder",
+            "g4",
+            "failed",
+            GL_IN_CONTAINER + "which cannot be read: bad <key>" + GL_REMOVE_RESTART,
+        ),
+        (
+            "client.cinder",
+            "g5",
+            "failed",
+            GL_IN_CONTAINER + "which is the keyring of client.x" + GL_REMOVE_RESTART,
+        ),
+        (
+            "client.cinder",
+            "g6",
+            "failed",
+            GL_IN_CONTAINER
+            + "which carries a pending key line, which Ceph clients cannot read"
+            + GL_REMOVE_RESTART,
+        ),
+    ]
+    assert k not in json.dumps(rows)
+    # nothing to compare with: still a failure, never a match
+    rows = gl_rows([gl_case("g1")], False, fps={})
+    assert rows[0]["note"] == (
+        GL_IN_CONTAINER + "which cannot be compared: client.cinder is not on the"
+        " cluster" + GL_REMOVE_RESTART
+    )
+
+
+def test_glance_used_copy_absent():
+    rows = gl_rows(
+        [
+            gl_case("g1", exists=False),
+            gl_case("g2", container=NO_FILE),
+            gl_case(
+                "g3", container={"rc": 1, "stderr": "No such container: glance_api"}
+            ),
+        ],
+        True,
+    )
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            "no " + GL_HOST + " on this host although"
+            " glance_cinder_store_ceph_keyrings is on: osism apply glance",
+        ),
+        (
+            "client.cinder",
+            "g2",
+            "failed",
+            "the glance_api container has no /etc/ceph/ceph.client.cinder.keyring"
+            + RESTART,
+        ),
+        (
+            "client.cinder",
+            "g3",
+            "failed",
+            "there is no glance_api container on this host",
+        ),
+    ]
+
+
+NO_CONTAINER = "Error response from daemon: No such container: glance_api"
+INACTIVE = (
+    "no glance_api container and no cinder keyring on this host: it may be"
+    " inactive; verify the Glance API placement"
+)
+ABSENT = (
+    "no " + GL_HOST + " on this host although"
+    " glance_cinder_store_ceph_keyrings is on: osism apply glance"
+)
+
+
+def gl_inactive(host):
+    return gl_case(host, exists=False, container=NO_CONTAINER)
+
+
+def gl_test(rows):
+    return tests(glance=rows)[5]
+
+
+def test_glance_used_inactive_host():
+    # in either order, and next to a host that fails
+    stale = gl_case("g3", host_read=dict(GL_GOOD, key_fp="fp-old"))
+    for cases in (
+        [gl_case("g1"), gl_inactive("g2")],
+        [gl_inactive("g2"), gl_case("g1")],
+    ):
+        rows = gl_rows(cases, True)
+        assert {r["location"]: (r["result"], r["note"]) for r in rows}["g2"] == (
+            "skipped",
+            INACTIVE,
+        )
+        assert gl_test(rows)["result"] == "passed"
+        assert "  client.cinder @ g2: skipped - " + INACTIVE in (
+            cephx_validator_lines([gl_test(rows)])
+        )
+    rows = gl_rows([gl_case("g1"), gl_inactive("g2"), stale], True)
+    assert [r["result"] for r in rows] == ["passed", "skipped", "failed"]
+    assert gl_test(rows)["result"] == "failed"
+
+
+def test_glance_used_inactive_without_a_passing_host():
+    stale = gl_case("g3", host_read=dict(GL_GOOD, key_fp="fp-old"))
+    for cases in (
+        [gl_inactive("g1")],
+        [gl_inactive("g1"), gl_inactive("g2")],
+        [gl_inactive("g1"), stale],
+        [gl_inactive("g1"), gl_case("g2", unreachable=True)],
+    ):
+        rows = gl_rows(cases, True)
+        assert [r["result"] for r in rows] == ["failed"] * len(cases)
+        assert rows[0]["note"] == ABSENT
+        assert gl_test(rows)["result"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        gl_case("g2", container=NO_CONTAINER),
+        gl_case("g2", exists=False),
+        gl_case("g2", exists=False, container=NO_FILE),
+        gl_case("g2", container="container x is not running"),
+        gl_case("g2", exists=False, container="container x is not running"),
+        gl_case(
+            "g2", exists=False, container={"rc": 2, "stderr": "", "msg": "no docker"}
+        ),
+        gl_case("g2", unreachable=True),
+        (
+            {"item": "g2", "failed": False, "msg": "Permission denied"},
+            [],
+            gl_inactive("g2")[2],
+        ),
+    ],
+)
+def test_glance_used_not_skipped_without_evidence(case):
+    rows = gl_rows([gl_case("g1"), case], True)
+    assert [r["result"] for r in rows] == ["passed", "failed"]
+    assert gl_test(rows)["result"] == "failed"
+
+
+def test_glance_not_used_no_container():
+    rows = gl_rows([gl_inactive("g1"), gl_inactive("g2")], False)
+    assert [r["result"] for r in rows] == ["passed", "passed"]
+
+
+def test_glance_used_copies_match():
+    assert gl(gl_rows([gl_case("g1")], True)) == [
+        (
+            "client.cinder",
+            "g1",
+            "passed",
+            GL_HOST + " and the glance_api container's copy hold the key in force next",
+        )
+    ]
+
+
+def test_glance_container_differs():
+    rows = gl_rows(
+        [
+            gl_case("g1", container=dict(GL_GOOD, key_fp="fp-old")),
+            gl_case("g2", container={"failed": False, "msg": "no keyring"}),
+        ],
+        True,
+    )
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            "the glance_api container's /etc/ceph/ceph.client.cinder.keyring holds"
+            " another key than the key in force next" + RESTART,
+        ),
+        (
+            "client.cinder",
+            "g2",
+            "failed",
+            "the glance_api container's /etc/ceph/ceph.client.cinder.keyring cannot"
+            " be read: no keyring",
+        ),
+    ]
+
+
+def test_glance_host_differs():
+    k = key()
+    rows = gl_rows(
+        [
+            gl_case(
+                "g1",
+                host_read=dict(GL_GOOD, key_fp="fp-old"),
+                container=dict(GL_GOOD, key_fp="fp-old"),
+            ),
+            gl_case("g2", host_read=dict(GL_GOOD, has_pending=True)),
+            gl_case("g3", host_read={"failed": False, "msg": "bad " + k}),
+            gl_case("g4", host_read=None),
+        ],
+        True,
+    )
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            GL_HOST
+            + " holds another key than the key in force next: osism apply glance",
+        ),
+        (
+            "client.cinder",
+            "g2",
+            "failed",
+            GL_HOST + " carries a pending key line, which Ceph clients cannot read:"
+            " osism apply glance",
+        ),
+        ("client.cinder", "g3", "failed", GL_HOST + " cannot be read: bad <key>"),
+        ("client.cinder", "g4", "failed", GL_HOST + " cannot be read: slurp failed"),
+    ]
+    assert k not in json.dumps(rows)
+    for r in rows[:2]:
+        assert "osism apply glance" in r["note"]
+
+
+def test_glance_container_unreadable():
+    rows = gl_rows(
+        [gl_case("g1", container={"rc": 1, "stderr": "container x is not running"})],
+        True,
+    )
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            "the glance_api container's copy cannot be read (rc 1: container x is"
+            " not running)",
+        )
+    ]
+    rows = gl_rows(
+        [
+            gl_case(
+                "g1",
+                container={
+                    "rc": 2,
+                    "stderr": "",
+                    "msg": "[Errno 2] No" " such file or directory: b'docker'",
+                },
+            )
+        ],
+        True,
+    )
+    assert rows[0]["note"] == (
+        "the glance_api container's copy cannot be read (rc 2: [Errno 2] No such"
+        " file or directory: b'docker')"
+    )
+    # flag off: an unknown state is not a pass either
+    rows = gl_rows(
+        [
+            gl_case(
+                "g1",
+                exists=False,
+                container={"rc": 1, "stderr": "container x is not running"},
+            )
+        ],
+        False,
+    )
+    assert rows[0]["result"] == "failed"
+
+
+@pytest.mark.parametrize("expected", [True, False])
+def test_glance_unreachable(expected):
+    unreachable_later = gl_case("g2")
+    unreachable_later[2][0]["item"]["unreachable"] = True
+    unreachable_later[2][0].pop("entity")
+    rows = gl_rows([gl_case("g1", unreachable=True), unreachable_later], expected)
+    assert gl(rows) == [
+        ("client.cinder", "g1", "failed", "the host cannot be reached"),
+        ("client.cinder", "g2", "failed", "the host cannot be reached"),
+    ]
+
+
+def test_glance_without_hosts():
+    assert gl(gl_rows([], True)) == [
+        (
+            "glance-api",
+            "inventory",
+            "failed",
+            "glance_cinder_store_ceph_keyrings is on, but the inventory has no"
+            " glance-api hosts (group glance-api)",
+        )
+    ]
+    assert gl_rows([], False) == []
+
+
+def test_glance_without_cinder_key_on_the_cluster():
+    rows = gl_rows([gl_case("g1")], True, fps={})
+    assert gl(rows) == [
+        (
+            "client.cinder",
+            "g1",
+            "failed",
+            "client.cinder is not on the cluster: no key to compare with",
+        )
+    ]
+
+
+def test_glance_stat_failed():
+    for stat in (
+        {"item": "g1", "failed": False, "msg": "Permission denied"},
+        {"item": "g1", "failed": True, "msg": "Permission denied"},
+    ):
+        rows = cephx_check_glance(
+            {"results": [stat]}, {"results": []}, {"results": []}, GL_FPS, True
+        )
+        assert gl(rows) == [
+            (
+                "client.cinder",
+                "g1",
+                "failed",
+                "the stat of " + GL_HOST + " failed: Permission denied",
+            )
+        ]
+
+
+def test_glance_stat_checked():
+    with pytest.raises(AnsibleFilterError):
+        cephx_check_glance(
+            {"results": [{"item": "g1", "skipped": True}]},
+            {"results": []},
+            {"results": []},
+            GL_FPS,
+            True,
+        )
+
+
+def test_validator_tests_glance():
+    # existing callers: no glance keyword, glance=[]
+    for t in (tests(), tests(glance=[])):
+        assert t[5] == {
+            "name": "glance-copies",
+            "result": "skipped",
+            "note": "no glance-api hosts (inventory group glance-api):"
+            " nothing to check",
+            "data": [],
+        }
+    note = (
+        "On each glance-api host, " + GL_HOST + " and the glance_api container's"
+        " copy hold client.cinder's key in force next when"
+        " glance_cinder_store_ceph_keyrings is on (read from"
+        " environments/kolla/configuration.yml), and neither exists when it is"
+        " off."
+    )
+    t = tests(glance=[row("client.cinder", "passed", "ok", "g1")])[5]
+    assert (t["result"], t["note"]) == ("passed", note)
+    t = tests(glance=[row("client.cinder", "failed", "old", "g1")])[5]
+    assert t["result"] == "failed"
+    t = tests(glance=[row("client.cinder", "passed", "ok", "g1")], checkout_dir=None)[5]
+    assert t["note"] == note + (
+        " configuration_directory is not set: the flag is taken as off unless"
+        " it is set as a variable."
+    )
+
+
 # --- collected results and printed lines
 
 
@@ -1219,6 +1746,7 @@ def test_validator_tests_passed():
         "monitor-copies",
         "checkout",
         "running-guests",
+        "glance-copies",
     ]
     assert t[0] == {
         "name": "pending-keys",
@@ -1240,7 +1768,7 @@ def test_validator_tests_passed():
         "Every QEMU process on the compute nodes started after libvirt loaded the"
         " current secrets."
     )
-    assert [x["result"] for x in t] == ["passed"] * 5
+    assert [x["result"] for x in t[:5]] == ["passed"] * 5
     assert t[4]["data"] == [row("secrets", "passed", "loaded", "c1")]
 
 
@@ -1296,6 +1824,8 @@ def test_validator_lines():
         "running-guests: failed (Every QEMU process on the compute nodes started"
         " after libvirt loaded the current secrets.)",
         "  i @ c1: failed - old",
+        "glance-copies: skipped (no glance-api hosts (inventory group"
+        " glance-api): nothing to check)",
     ]
     assert cephx_validator_lines([]) == []
 

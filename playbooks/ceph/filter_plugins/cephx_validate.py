@@ -632,6 +632,260 @@ def cephx_check_guests(
     return out
 
 
+# Check 6: glance-api's copies of client.cinder's keyring
+
+GLANCE_ENTITY = "client.cinder"
+GLANCE_HOST_COPY = "/etc/kolla/glance-api/ceph/ceph.client.cinder.keyring"
+GLANCE_CONTAINER_COPY = "/etc/ceph/ceph.client.cinder.keyring"
+GLANCE_FLAG = "glance_cinder_store_ceph_keyrings"
+GLANCE_NOTE = (
+    "On each glance-api host, " + GLANCE_HOST_COPY + " and the glance_api"
+    " container's copy hold client.cinder's key in force next when "
+    + GLANCE_FLAG
+    + " is on (read from environments/kolla/configuration.yml),"
+    " and neither exists when it is off."
+)
+GLANCE_RESTART = (
+    ": glance_api was not restarted since this host's copy changed; restart it"
+    " (docker restart glance_api)"
+)
+
+GLANCE_INACTIVE = (
+    "no glance_api container and no cinder keyring on this host: it may be"
+    " inactive; verify the Glance API placement"
+)
+
+
+def _glance_by_host(registered, what):
+    out = {}
+    for r in _loop(registered, what):
+        i = r["item"]
+        if not isinstance(i, Mapping) or not isinstance(i.get("host"), str):
+            raise AnsibleFilterError("%s: an item has no host" % what)
+        out[i["host"]] = r
+    return out
+
+
+def _glance_parsed(r, where):
+    """None if cephx_keyring parsed the copy, else the note why not."""
+    state = _state(r)
+    if state == "skipped":
+        # Not fingerprinted: the read failed, and its message is the item's.
+        return where + " cannot be read: " + (_msg(r["item"]) or "not read")
+    if state == "failed" or "entity" not in r:
+        return where + " cannot be read: " + (_msg(r) or "not read")
+    return None
+
+
+def _glance_container(r):
+    """(state, detail) of the container's copy: 'unreachable', 'absent',
+    'no-container', 'error' (the note) or 'present' (the fingerprint)."""
+    if r is None:
+        return "error", "the glance_api container's copy was not read"
+    i = r["item"]
+    if i.get("unreachable") or _state(r) == "unreachable":
+        return "unreachable", None
+    if i.get("rc") == 0:
+        return "present", r
+    stderr = i.get("stderr") if isinstance(i.get("stderr"), str) else ""
+    if "No such container" in stderr:
+        return "no-container", None
+    if i.get("rc") == 1 and "No such file or directory" in stderr:
+        return "absent", None
+    # Without docker the command has no stderr, only a message.
+    return "error", "the glance_api container's copy cannot be read (%s)" % _joined(
+        "rc %s" % i.get("rc"), cephx_mask(stderr.strip()) or _msg(i)
+    )
+
+
+def _glance_host(s, r):
+    """(state, detail) of the host's copy from its stat and fingerprint:
+    'unreachable', 'absent', 'error' (the note) or 'present' (the
+    fingerprint, None if it was not read)."""
+    what = "stat of glance-api's copy of the cinder keyring"
+    state = _state(s)
+    if state == "unreachable":
+        return "unreachable", None
+    if state == "skipped":
+        raise AnsibleFilterError("%s: a stat was skipped" % what)
+    if state == "failed" or "stat" not in s:
+        # failed_when: false: a failed stat has a message and no stat.
+        return "error", _joined("the stat of " + GLANCE_HOST_COPY + " failed", _msg(s))
+    if not _monitor_stat(s, what):
+        return "absent", None
+    if r is not None and (r["item"].get("unreachable") or _state(r) == "unreachable"):
+        return "unreachable", None
+    return "present", r
+
+
+def _glance_found(r, fps):
+    """What a copy found on a site without the flag holds, as a clause:
+    whether it is the key in force next tells a workaround site whose
+    glance-api lacks the current key from one that has it."""
+    if r is None:
+        return "which was not read"
+    state = _state(r)
+    if state == "skipped":
+        return "which cannot be read: " + (_msg(r["item"]) or "not read")
+    if state == "failed" or "entity" not in r:
+        return "which cannot be read: " + (_msg(r) or "not read")
+    if GLANCE_ENTITY not in fps:
+        return "which cannot be compared: " + GLANCE_ENTITY + " is not on the cluster"
+    bad = _keyring_verdict(r, GLANCE_ENTITY, fps)
+    if not bad:
+        return "which holds the key in force next"
+    if bad[1].startswith("the keyring of "):
+        return "which is " + bad[1]
+    return "which " + bad[1]
+
+
+def _glance_workaround(remove):
+    return (
+        ". If glance_ceph_backends carries a client.cinder entry (the interim"
+        " workaround for glance's cinder store), glance-api needs this key: set "
+        + GLANCE_FLAG
+        + " instead, then osism apply glance. Otherwise it is a credential"
+        " glance-api does not need: " + remove
+    )
+
+
+def _glance_unused(host, container, fps):
+    """(result, note) on a host of a site without the flag."""
+    if container[0] == "present":
+        return "failed", (
+            GLANCE_FLAG + " is off, but the glance_api container holds "
+            "client.cinder's keyring ("
+            + GLANCE_CONTAINER_COPY
+            + "), "
+            + _glance_found(container[1], fps)
+            + _glance_workaround(
+                "remove " + GLANCE_HOST_COPY + " on this host (kolla leaves it"
+                " there) and restart glance_api"
+            )
+        )
+    for state, note in (container, host):
+        if state == "error":
+            return "failed", note
+    if host[0] == "present":
+        return "failed", (
+            GLANCE_FLAG + " is off, but " + GLANCE_HOST_COPY + " is on this host"
+            " (kolla leaves it there), "
+            + _glance_found(host[1], fps)
+            + ", and the next start of glance_api loads it"
+            + _glance_workaround("remove it")
+        )
+    return "passed", (
+        "not used: " + GLANCE_FLAG + " is off, and neither this host nor the"
+        " glance_api container has client.cinder's keyring"
+    )
+
+
+def _glance_used(host, container, fps):
+    """(result, note) on a host of a site with the flag."""
+    if GLANCE_ENTITY not in fps:
+        return (
+            "failed",
+            GLANCE_ENTITY + " is not on the cluster: no key to compare with",
+        )
+    if host[0] == "absent":
+        return "failed", (
+            "no "
+            + GLANCE_HOST_COPY
+            + " on this host although "
+            + GLANCE_FLAG
+            + " is on: osism apply glance"
+        )
+    if host[0] == "error":
+        return "failed", host[1]
+    if host[1] is None:
+        return "failed", GLANCE_HOST_COPY + " cannot be read: not read"
+    bad = _glance_parsed(host[1], GLANCE_HOST_COPY)
+    if bad:
+        return "failed", bad
+    bad = _keyring_verdict(host[1], GLANCE_ENTITY, fps)
+    if bad:
+        return "failed", GLANCE_HOST_COPY + " " + bad[1] + ": osism apply glance"
+    if container[0] == "no-container":
+        return "failed", "there is no glance_api container on this host"
+    if container[0] == "absent":
+        return "failed", (
+            "the glance_api container has no " + GLANCE_CONTAINER_COPY + GLANCE_RESTART
+        )
+    if container[0] == "error":
+        return "failed", container[1]
+    where = "the glance_api container's " + GLANCE_CONTAINER_COPY
+    bad = _glance_parsed(container[1], where)
+    if bad:
+        return "failed", bad
+    bad = _keyring_verdict(container[1], GLANCE_ENTITY, fps)
+    if bad:
+        return "failed", where + " " + bad[1] + GLANCE_RESTART
+    return "passed", (
+        GLANCE_HOST_COPY + " and the glance_api container's copy hold the key in"
+        " force next"
+    )
+
+
+def cephx_check_glance(hosts, host_fps, container_fps, fps, expected):
+    """Rows of check 6, one per glance-api host: its copy of client.cinder's
+    keyring and the glance_api container's.
+
+    hosts: the registered stat of the host's copy per glance-api host (item:
+    the host); host_fps: the registered cephx_keyring fingerprints of the
+    host copies that exist (items {host, ok, msg?, unreachable?}, skipped
+    when the slurp failed); container_fps: those of the container's copies
+    (items {host, rc, stderr, unreachable?} of `docker exec glance_api cat`,
+    skipped unless rc is 0); fps: the fingerprints of the keys in force
+    next; expected: whether the site sets glance_cinder_store_ceph_keyrings.
+    With the flag both copies hold the key in force next; without it
+    neither exists (kolla never removes the host's copy). With the flag, a
+    host with neither a copy nor a glance_api container is skipped if
+    another host passes: kolla runs glance-api on one host of the group only
+    with the file store on a local volume. The items' values (the keyrings)
+    are never read.
+    """
+    stats = _loop(hosts, "stat of glance-api's copy of the cinder keyring")
+    host_of = _glance_by_host(host_fps, "cephx_keyring of glance-api's copies")
+    container_of = _glance_by_host(
+        container_fps, "cephx_keyring of the glance_api container's copies"
+    )
+    if not stats:
+        if not expected:
+            return []
+        return [
+            _row(
+                "glance-api",
+                "inventory",
+                "failed",
+                GLANCE_FLAG + " is on, but the inventory has no glance-api hosts"
+                " (group glance-api)",
+            )
+        ]
+    out = []
+    inactive = []
+    for s in stats:
+        h = s["item"]
+        host = _glance_host(s, host_of.get(h))
+        container = (
+            ("unreachable", None)
+            if host[0] == "unreachable"
+            else _glance_container(container_of.get(h))
+        )
+        if "unreachable" in (host[0], container[0]):
+            r, note = "failed", UNREACHABLE
+        elif expected:
+            r, note = _glance_used(host, container, fps)
+            if (host[0], container[0]) == ("absent", "no-container"):
+                inactive.append(len(out))
+        else:
+            r, note = _glance_unused(host, container, fps)
+        out.append(_row(GLANCE_ENTITY, h, r, note))
+    if "passed" in [x["result"] for x in out]:
+        for i in inactive:
+            out[i] = _row(GLANCE_ENTITY, out[i]["location"], "skipped", GLANCE_INACTIVE)
+    return out
+
+
 # The report and the printed results
 
 
@@ -649,13 +903,16 @@ def cephx_validator_tests(
     strict,
     checkout_dir,
     compute_hosts,
+    glance=(),
 ):
     """The report's tests: per check its name, result, note and rows.
 
     old-key-type fails only with strict (ceph_validate_strict, a bool) or
     when aes is not allowed; checkout_dir names the checkout in its note
-    (None: configuration_directory is not set); running-guests is skipped
-    without compute_hosts.
+    (None: configuration_directory is not set, so the kolla configuration
+    was not read either); running-guests is skipped without compute_hosts,
+    glance-copies without rows (glance: cephx_check_glance's, which has a
+    row per glance-api host and one without them when the flag is on).
     """
     return [
         {
@@ -702,6 +959,24 @@ def cephx_validator_tests(
             ),
             "data": guests,
         },
+        {
+            "name": "glance-copies",
+            "result": (
+                "skipped" if not glance else _failed(glance, ["passed", "skipped"])
+            ),
+            "note": (
+                "no glance-api hosts (inventory group glance-api): nothing to check"
+                if not glance
+                else GLANCE_NOTE
+                + (
+                    " configuration_directory is not set: the flag is taken as"
+                    " off unless it is set as a variable."
+                    if checkout_dir is None
+                    else ""
+                )
+            ),
+            "data": list(glance),
+        },
     ]
 
 
@@ -747,6 +1022,7 @@ class FilterModule:
                 cephx_check_checkout,
                 cephx_compute_secrets,
                 cephx_check_guests,
+                cephx_check_glance,
                 cephx_validator_tests,
                 cephx_validator_lines,
                 cephx_auth_get_failed,

@@ -69,6 +69,28 @@
 #                   never the other way round: a node whose container copies
 #                   cannot be read fails (the cutoff is unknown). Skipped
 #                   without compute hosts.
+#   glance-copies   On each glance-api host (inventory group glance-api),
+#                   client.cinder's keyring for glance's cinder store:
+#                   /etc/kolla/glance-api/ceph/ceph.client.cinder.keyring
+#                   and the glance_api container's /etc/ceph copy. With
+#                   glance_cinder_store_ceph_keyrings on (a variable of the
+#                   play, else read from the checkout's
+#                   environments/kolla/configuration.yml; off without
+#                   either), both hold the key in force next: a stale host
+#                   copy needs osism apply glance, a stale container copy a
+#                   restart of glance_api. A host with neither a copy nor a
+#                   glance_api container is skipped if another host passes
+#                   (it may be inactive: with the file store on a local
+#                   volume kolla runs glance-api on one host only); if none
+#                   passes it fails. With the flag off neither exists: kolla
+#                   never removes the host copy, and a copy left behind is a
+#                   credential glance-api does not need, unless the site
+#                   still uses the interim workaround (a client.cinder entry
+#                   in glance_ceph_backends), which is to move to the flag.
+#                   Such a copy is named with whether it holds the key in
+#                   force next. A host that cannot be reached fails; without
+#                   glance-api hosts the check is skipped, or fails with the
+#                   flag on.
 #
 # The report (JSON, /opt/reports/validator/ceph-keys-validator-<timestamp>-report.json
 # on the manager) has, per check, a list of {entity, location, result, note}.
@@ -99,6 +121,10 @@
     _keys_secret_uuids: >-
       {{ [rbd_secret_uuid | default(''), cinder_rbd_secret_uuid | default('')]
          | select | list }}
+    _keys_glance_hosts: "{{ groups['glance-api'] | default([]) }}"
+    _keys_glance_container: glance_api
+    _keys_glance_host_copy: /etc/kolla/glance-api/ceph/ceph.client.cinder.keyring
+    _keys_glance_container_copy: /etc/ceph/ceph.client.cinder.keyring
 
   tasks:
     # ansible_date_time is cached between runs.
@@ -469,6 +495,118 @@
                                                 cinder_rbd_secret_uuid=cinder_rbd_secret_uuid | default(''),
                                                 secret_uuids=_keys_secret_uuids) }}
 
+    # Check 6: client.cinder's keyring in glance-api. Whether the site uses
+    # it: glance_cinder_store_ceph_keyrings as a variable of this play (osism
+    # passes environments/configuration.yml as extra variables), else as kolla
+    # reads it from the checkout's environments/kolla/configuration.yml; off
+    # without either.
+    - name: Look for the kolla configuration in the checkout
+      ansible.builtin.stat:
+        path: "{{ configuration_directory }}/environments/kolla/configuration.yml"
+        get_checksum: false
+      register: _keys_kolla_configuration_stat
+      when:
+        - glance_cinder_store_ceph_keyrings is not defined
+        - configuration_directory | default(none) is not none
+
+    - name: Read the kolla configuration
+      ansible.builtin.include_vars:
+        file: "{{ configuration_directory }}/environments/kolla/configuration.yml"
+        name: _keys_kolla_configuration
+      when:
+        - _keys_kolla_configuration_stat is not skipped
+        - _keys_kolla_configuration_stat.stat.exists
+
+    - name: Note whether glance-api uses client.cinder's keyring
+      ansible.builtin.set_fact:
+        _keys_glance_expected: >-
+          {{ glance_cinder_store_ceph_keyrings
+             | default(_keys_kolla_configuration.glance_cinder_store_ceph_keyrings | default(false))
+             | bool }}
+
+    # Hosts that cannot be reached are noted and not contacted again. Every
+    # task that carries a keyring has no_log; the stat and the reads do not
+    # fail the run, the comparison judges them.
+    - name: Look for client.cinder's keyring on the glance-api hosts
+      become: true
+      ansible.builtin.stat:
+        path: "{{ _keys_glance_host_copy }}"
+        get_checksum: false
+      delegate_to: "{{ item }}"
+      loop: "{{ _keys_glance_hosts }}"
+      register: _keys_glance_stat
+      failed_when: false
+      ignore_unreachable: true
+      no_log: true
+
+    - name: Read client.cinder's keyring on the glance-api hosts
+      become: true
+      ansible.builtin.slurp:
+        src: "{{ _keys_glance_host_copy }}"
+      delegate_to: "{{ item }}"
+      loop: >-
+        {{ _keys_glance_stat.results | rejectattr('unreachable', 'defined')
+           | selectattr('stat.exists', 'defined') | selectattr('stat.exists')
+           | map(attribute='item') | list }}
+      register: _keys_glance_host
+      failed_when: false
+      ignore_unreachable: true
+      no_log: true
+
+    - name: Read the glance_api container's copies of client.cinder's keyring
+      become: true
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _keys_glance_container }}", cat, "{{ _keys_glance_container_copy }}"]
+      delegate_to: "{{ item }}"
+      loop: "{{ _keys_glance_stat.results | rejectattr('unreachable', 'defined') | map(attribute='item') | list }}"
+      register: _keys_glance_container_read
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      no_log: true
+
+    - name: Fingerprint the glance-api hosts' copies of client.cinder's keyring  # noqa osism-fqcn
+      cephx_keyring:
+        keyring: "{{ item.value }}"
+      loop: >-
+        {%- set out = [] -%}
+        {%- for r in _keys_glance_host.results | default([]) -%}
+        {%- set ok = not (r.failed | default(false) or r.unreachable | default(false)) and r.content is defined -%}
+        {%- set _ = out.append({'host': r.item, 'ok': ok, 'unreachable': r.unreachable | default(false),
+              'msg': r.msg | default(''), 'value': (r.content | b64decode) if ok else ''}) -%}
+        {%- endfor -%}
+        {{ out }}
+      when: item.ok
+      register: _keys_glance_host_fps
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Fingerprint the glance_api container's copies of client.cinder's keyring  # noqa osism-fqcn
+      cephx_keyring:
+        keyring: "{{ item.value }}"
+      loop: >-
+        {%- set out = [] -%}
+        {%- for r in _keys_glance_container_read.results | default([]) -%}
+        {%- set ok = r.rc | default(none) == 0 -%}
+        {%- set _ = out.append({'host': r.item, 'rc': r.rc | default(none), 'stderr': r.stderr | default(''),
+              'unreachable': r.unreachable | default(false), 'msg': r.msg | default(''),
+              'value': r.stdout | default('') if ok else ''}) -%}
+        {%- endfor -%}
+        {{ out }}
+      when: item.rc == 0
+      register: _keys_glance_container_fps
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    # Reads the fingerprints of the copies, never their keys.
+    - name: Compare client.cinder's keyring in glance-api
+      ansible.builtin.set_fact:
+        _keys_check_glance: >-
+          {{ _keys_glance_stat | cephx_check_glance(_keys_glance_host_fps, _keys_glance_container_fps,
+                                                    _keys_fp, _keys_glance_expected | bool) }}
+
     - name: Collect the results
       ansible.builtin.set_fact:
         _keys_tests: >-
@@ -478,7 +616,8 @@
                                      aes_allowed=_keys_aes_allowed | bool,
                                      strict=ceph_validate_strict | default(false) | bool,
                                      checkout_dir=configuration_directory | default(none),
-                                     compute_hosts=_keys_compute_hosts) }}
+                                     compute_hosts=_keys_compute_hosts,
+                                     glance=_keys_check_glance) }}
 
     - name: Note the result
       ansible.builtin.set_fact:
