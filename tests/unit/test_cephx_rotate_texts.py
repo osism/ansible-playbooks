@@ -27,6 +27,7 @@ CHECKOUT = {
         OV + "/cinder/cinder-volume/ceph.client.cinder.keyring",
         OV + "/cinder/cinder-backup/ceph.client.cinder.keyring",
         OV + "/nova/ceph.client.cinder.keyring",
+        OV + "/glance/ceph.client.cinder.keyring",
     ],
     "client.nova": [OV + "/nova/ceph.client.nova.keyring"],
     "client.gnocchi": [OV + "/gnocchi/ceph.client.gnocchi.keyring"],
@@ -657,8 +658,8 @@ def test_summary_services_deduplicated_in_order():
         sctx(),
     )
     assert (
-        "2. osism apply cinder, then osism apply nova, then osism apply"
-        " cephclient. The first use of a new key commits it." in out
+        "2. osism apply cinder, then osism apply glance, then osism apply nova,"
+        " then osism apply cephclient. The first use of a new key commits it." in out
     )
 
 
