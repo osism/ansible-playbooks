@@ -254,7 +254,51 @@ def _read_osd_find(result):
     return _unchanged(*(describe(r) for r in _loop(result, "ceph osd find")))
 
 
+# What a Tentacle manager prints without an upgrade, also with -f json.
+NO_UPGRADE = "There are no upgrades in progress"
+
+
+def _upgrade(stdout):
+    """The status `ceph orch upgrade status` prints; None if it does not say
+    whether an upgrade is in progress."""
+    if stdout.strip().startswith(NO_UPGRADE):
+        return {"in_progress": False}
+    try:
+        status = json.loads(stdout)
+    except ValueError:
+        return None
+    if isinstance(status, Mapping) and isinstance(status.get("in_progress"), bool):
+        return status
+    return None
+
+
+def _read_upgrade_status(result):
+    """It failed, does not say whether an upgrade is in progress, or one is
+    (a paused one is in progress too)."""
+    cmd = "ceph orch upgrade status"
+    unknown = "did not say whether an upgrade is in progress"
+    refusal = _read(result, cmd, lambda out: "" if _upgrade(out) else unknown)
+    if refusal:
+        return _unchanged(refusal)
+    status = _upgrade(result["stdout"])
+    if not status["in_progress"]:
+        return ""
+    if status.get("is_paused"):
+        return _unchanged(
+            "A Ceph upgrade is paused (%s): cephadm restarts daemons and rotates"
+            " keys itself once it is resumed. Finish the upgrade first (ceph"
+            " health detail names why it is paused, ceph orch upgrade resume"
+            " continues it)." % cmd
+        )
+    return _unchanged(
+        "A Ceph upgrade is in progress (%s): cephadm restarts daemons and"
+        " rotates keys itself meanwhile. Run the command again when the upgrade"
+        " is complete." % cmd
+    )
+
+
 READS = {
+    "upgrade_status": _read_upgrade_status,
     "auth_export": _read_auth_export,
     "orch_ps": lambda r: _read_loop(
         r, "ceph orch ps", "ceph orch ps --daemon-type %s", "["
