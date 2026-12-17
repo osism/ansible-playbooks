@@ -546,15 +546,21 @@
       when: _refusal | length > 0
 
     # The lockbox keys restart OSDs, which needs all PGs active+clean (each
-    # restart waits for that again). A cluster that does not get there is
-    # refused now, before any key changes.
-    - name: Wait until all PGs are active+clean before the lockbox keys
+    # restart waits for that again). Crash and RGW daemons are redeployed only
+    # then too, so as not to add to an outage or to OSD restarts in progress:
+    # cephadm restarts OSDs on its own some minutes after a change of the
+    # monitor map. A cluster that does not get there is refused now, before
+    # any key changes.
+    - name: Wait until all PGs are active+clean before daemons restart
       ansible.builtin.include_tasks: tasks/_wait-pgs-clean.yml
       vars:
         _wait_pgs_clean_failure: >-
-          Nothing was changed: not all PGs active+clean, and the lockbox
-          keys restart OSDs
-      when: _rotate_keys_plan_lockbox | length > 0
+          Nothing was changed: not all PGs active+clean, and
+          {{ 'the lockbox keys restart OSDs' if _rotate_keys_plan_lockbox | length > 0
+             else 'the crash and RGW keys redeploy their daemons' }}
+      when: >-
+        _rotate_keys_plan_lockbox | length > 0
+        or _rotate_keys_groups | map(attribute='daemons') | flatten | length > 0
 
     # From here on, keys change. The keys that never leave Ceph come first
     # (lockbox last among them: it restarts every OSD), the staged keys of the
