@@ -363,16 +363,26 @@ def _pg_by_state(summary):
     return [s for s in states if isinstance(s, dict)]
 
 
+# What a PG that is active+clean may be doing besides: it has all its copies,
+# and on a busy cluster there is always a PG doing it.
+MAINTENANCE = {"scrubbing", "deep", "snaptrim", "snaptrim_wait"}
+
+
+def _clean(state):
+    return isinstance(state, str) and (
+        set(state.split("+")) - MAINTENANCE == {"active", "clean"}
+    )
+
+
 def cephx_pgs_clean(stdout):
-    """Whether `ceph pg stat -f json` says every PG is active+clean."""
+    """Whether `ceph pg stat -f json` says every PG is active+clean, also
+    while it is scrubbed or its snapshots are trimmed."""
     summary = _pg_summary(stdout)
     if "num_pgs" not in summary:
         return False
     try:
         clean = sum(
-            int(s.get("num", 0))
-            for s in _pg_by_state(summary)
-            if s.get("name") == "active+clean"
+            int(s.get("num", 0)) for s in _pg_by_state(summary) if _clean(s.get("name"))
         )
         return clean == int(summary["num_pgs"])
     except (TypeError, ValueError):

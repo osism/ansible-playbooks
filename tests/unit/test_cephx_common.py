@@ -226,6 +226,36 @@ def test_pgs_clean_all():
     assert cephx_pgs_clean(pg_stat([("active+clean", 0)], 0)) is True
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        "active+clean+scrubbing",
+        "active+clean+scrubbing+deep",
+        "active+clean+snaptrim",
+        "active+clean+snaptrim_wait",
+    ],
+)
+def test_pgs_clean_in_maintenance(state):
+    # Scrubbing and snapshot trimming never end on a busy cluster, and the
+    # PG has all its copies meanwhile.
+    assert cephx_pgs_clean(pg_stat([("active+clean", 30), (state, 3)], 33)) is True
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "active+clean+inconsistent",
+        "active+clean+scrubbing+deep+inconsistent+repair",
+        "active+clean+remapped",
+        "stale+active+clean",
+        "active+undersized+degraded",
+        "peering",
+    ],
+)
+def test_pgs_clean_not_in_maintenance(state):
+    assert cephx_pgs_clean(pg_stat([("active+clean", 30), (state, 3)], 33)) is False
+
+
 def test_pgs_clean_undersized():
     stdout = pg_stat([("active+clean", 0), ("active+undersized", 33)])
     assert cephx_pgs_clean(stdout) is False
