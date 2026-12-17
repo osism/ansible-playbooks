@@ -424,6 +424,53 @@ def test_read_osd_ls_and_dump(name, cmd, first):
     )
 
 
+IDLE = "There are no upgrades in progress currently.\n"
+
+
+@pytest.mark.parametrize("stdout", [IDLE, '{"in_progress": false}'])
+def test_read_upgrade_status_idle(stdout):
+    reg = {"rc": 0, "stdout": stdout, "stderr": ""}
+    assert cephx_rotate_read_refusal("upgrade_status", reg) == ""
+
+
+def test_read_upgrade_status_in_progress():
+    reg = {"rc": 0, "stdout": json.dumps({"in_progress": True, "is_paused": False})}
+    assert cephx_rotate_read_refusal("upgrade_status", reg) == (
+        "A Ceph upgrade is in progress (ceph orch upgrade status): cephadm"
+        " restarts daemons and rotates keys itself meanwhile. Run the command"
+        " again when the upgrade is complete. Nothing was changed."
+    )
+
+
+def test_read_upgrade_status_paused():
+    reg = {"rc": 0, "stdout": json.dumps({"in_progress": True, "is_paused": True})}
+    assert cephx_rotate_read_refusal("upgrade_status", reg) == (
+        "A Ceph upgrade is paused (ceph orch upgrade status): cephadm"
+        " restarts daemons and rotates keys itself once it is resumed. Finish"
+        " the upgrade first (ceph health detail names why it is paused, ceph"
+        " orch upgrade resume continues it). Nothing was changed."
+    )
+
+
+@pytest.mark.parametrize(
+    "stdout", ["", "oops", "[]", "{", "{}", '{"in_progress": "yes"}']
+)
+def test_read_upgrade_status_unknown(stdout):
+    # Not known to be idle: refused.
+    reg = {"rc": 0, "stdout": stdout, "stderr": ""}
+    assert cephx_rotate_read_refusal("upgrade_status", reg) == (
+        "ceph orch upgrade status did not say whether an upgrade is in progress."
+        " Nothing was changed."
+    )
+
+
+def test_read_upgrade_status_failed():
+    reg = {"rc": 2, "stdout": "", "stderr": "x"}
+    assert cephx_rotate_read_refusal("upgrade_status", reg) == (
+        "ceph orch upgrade status failed (rc 2): x. Nothing was changed."
+    )
+
+
 def test_preferred_type():
     # The type the monitors give a new key (ceph auth rotate and
     # get-or-create-pending use auth_preferred_cipher; 1 aes, 2 aes256k).

@@ -131,6 +131,28 @@
       ansible.builtin.set_fact:
         _rotate_keys_input: "{{ {'min_age': ceph_rotate_keys_min_age | cephx_rotate_min_age} }}"
 
+    # During an upgrade, cephadm restarts daemons and rotates the keys of the
+    # Ceph daemons itself: the OSD restarts for lockbox keys would overlap
+    # with its own. Retried: the command fails while the managers fail over.
+    - name: Read whether a Ceph upgrade is in progress
+      ansible.builtin.command:
+        cmd: ceph orch upgrade status --format json
+      register: _rotate_keys_upgrade
+      changed_when: false
+      # Judged by the next task, which masks stderr.
+      failed_when: false
+      no_log: true
+      until: _rotate_keys_upgrade.rc == 0 or _rotate_keys_upgrade.attempts | default(1) | int > 6
+      retries: 6
+      delay: 10
+
+    - name: Fail if a Ceph upgrade is in progress
+      ansible.builtin.fail:
+        msg: "{{ _refusal }}"
+      vars:
+        _refusal: "{{ 'upgrade_status' | cephx_rotate_read_refusal(_rotate_keys_upgrade) }}"
+      when: _refusal | length > 0
+
     # ceph auth export, not ceph auth ls: only export shows a pending key
     # (pending_key next to key; Ceph v20.2.5 KeyRing::encode_formatted),
     # which the guards below need.
