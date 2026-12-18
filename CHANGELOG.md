@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.20261218.0] - 2026-12-18
+
+### Added
+- Add snmp-exporter play deploying the SNMP exporter via osism.services.snmp_exporter (osism/ansible-playbooks#609, contributed by Freerk-Ole Zakfeld (@fzakfeld))
+- Add ipmi-exporter play deploying the IPMI exporter via osism.services.ipmi_exporter (osism/ansible-playbooks#610, contributed by Freerk-Ole Zakfeld (@fzakfeld))
+- Copy the cinder key to glance's overlay for sites using Glance's cinder store (osism/ansible-playbooks#611)
+- Validate glance's copy of the cinder keyring in validate-ceph-keys to catch stale credentials left after a client.cinder key rotation (osism/ansible-playbooks#611)
+- Warn when a ceph key rotation leaves a key unchanged due to its age or type (osism/ansible-playbooks#606)
+- Refuse to rotate Ceph keys while a Ceph upgrade is in progress or paused, since cephadm restarts daemons and rotates keys on its own during an upgrade (osism/ansible-playbooks#612)
+
+### Changed
+- Reword the old-key-type validation note to describe what it lists instead of a false pass criterion (osism/ansible-playbooks#607)
+- Wait for all PGs to be active+clean before redeploying crash and RGW daemons during key rotation, not just before lockbox key rotation (osism/ansible-playbooks#612)
+
+### Fixed
+- Fix ceph key rotation silently skipping aes keys younger than the minimum age during the move to aes256k (osism/ansible-playbooks#606)
+- Fix ceph key validation reporting client.admin's key as pending when its own first use just committed it (osism/ansible-playbooks#608)
+- Treat scrubbing and snapshot-trimming PGs as active+clean so key rotation no longer times out waiting on busy clusters (osism/ansible-playbooks#612)
+
 ## [v0.20261202.1] - 2026-12-02
 
 ### Added
