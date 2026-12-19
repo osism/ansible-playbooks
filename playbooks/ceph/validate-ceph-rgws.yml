@@ -374,12 +374,15 @@
         _rgws_test_s3_functions_data: {}
       run_once: true
 
-    - name: Create keystone EC2 credentials  # noqa: run-once[task] args[module]
-      community.docker.docker_container_exec:
-        container: "osismclient"
-        command:
-          "openstack --os-cloud admin ec2 credentials create -f json"
+    # The keystone calls go through `osism openstack` on the manager, which
+    # reads the cloud password from the vault-encrypted secrets.yml. The plain
+    # openstack CLI in osismclient knows only clouds.yml and secure.yml.
+    - name: Create keystone EC2 credentials  # noqa: run-once[task]
+      ansible.builtin.command:
+        argv: [osism, openstack, --cloud, admin, --,
+               ec2, credentials, create, -f, json]
       register: _rgws_ec2_create
+      changed_when: true
       ignore_errors: true
       delegate_to: "{{ groups['manager'][0] }}"
       run_once: true
@@ -391,7 +394,8 @@
         _rgws_test_ec2_credentials_result: "failed"
         _rgws_test_ec2_credentials_data:
           "Could not create keystone EC2 credentials:\n\
-           {{ _rgws_ec2_create.stderr | default('no error output') }}"
+           {{ _rgws_ec2_create.stderr | default('no error output')
+              | regex_replace('\\x1b\\[[0-9;]*m', '') }}"
         _rgws_reasons:
           "{{ _rgws_reasons }}{{ ' ' if _rgws_reasons }}\
           Test 'ec2-credentials' failed."
@@ -470,12 +474,11 @@
     #
     # The internal interface is used, not the public one: the manager can always
     # reach it, while the public VIP may sit on a network it has no route to.
-    - name: Read the object-store endpoint from the keystone catalog  # noqa: run-once[task] args[module]
-      community.docker.docker_container_exec:
-        container: "osismclient"
-        command:
-          "openstack --os-cloud admin endpoint list
-           --service object-store --interface internal -f value -c URL"
+    - name: Read the object-store endpoint from the keystone catalog  # noqa: run-once[task]
+      ansible.builtin.command:
+        argv: [osism, openstack, --cloud, admin, --,
+               endpoint, list, --service, object-store,
+               --interface, internal, -f, value, -c, URL]
       register: _rgws_catalog_endpoint
       ignore_errors: true
       changed_when: false
@@ -492,6 +495,20 @@
               | regex_replace('^(https?://[^/]+).*$', '\\1') }}"
       run_once: true
 
+    - name: Fail endpoint if the catalog could not be read  # noqa: run-once[task]
+      ansible.builtin.set_fact:
+        _rgws_test_failed: true
+        _rgws_test_endpoint_result: "failed"
+        _rgws_test_endpoint_data:
+          "Could not read the keystone catalog:\n\
+           {{ _rgws_catalog_endpoint.stderr | default('no error output')
+              | regex_replace('\\x1b\\[[0-9;]*m', '') }}"
+        _rgws_reasons:
+          "{{ _rgws_reasons }}{{ ' ' if _rgws_reasons }}\
+          Test 'endpoint' failed."
+      run_once: true
+      when: _rgws_catalog_endpoint.rc | default(1) != 0
+
     - name: Fail endpoint if the catalog has no object-store entry  # noqa: run-once[task]
       ansible.builtin.set_fact:
         _rgws_test_failed: true
@@ -504,7 +521,9 @@
           "{{ _rgws_reasons }}{{ ' ' if _rgws_reasons }}\
           Test 'endpoint' failed."
       run_once: true
-      when: not _rgws_endpoint_url is match('^https?://')
+      when:
+        - _rgws_catalog_endpoint.rc | default(1) == 0
+        - not _rgws_endpoint_url is match('^https?://')
 
     # TLS verification is disabled deliberately. The kolla internal VIP carries a
     # certificate from the deployment's own CA, which is not in the validator
@@ -559,13 +578,12 @@
 
     # Always attempt cleanup, even if the S3 test failed, so a failed run does
     # not leave credentials behind.
-    - name: Delete the keystone EC2 credentials  # noqa: run-once[task] args[module]
-      community.docker.docker_container_exec:
-        container: "osismclient"
-        command:
-          "openstack --os-cloud admin ec2 credentials delete
-           {{ _rgws_s3_access_key }}"
+    - name: Delete the keystone EC2 credentials  # noqa: run-once[task]
+      ansible.builtin.command:
+        argv: [osism, openstack, --cloud, admin, --,
+               ec2, credentials, delete, "{{ _rgws_s3_access_key }}"]
       register: _rgws_ec2_delete
+      changed_when: true
       ignore_errors: true
       delegate_to: "{{ groups['manager'][0] }}"
       run_once: true
