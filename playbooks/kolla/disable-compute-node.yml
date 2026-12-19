@@ -27,15 +27,24 @@
       ansible.builtin.service_facts:
 
     - name: Get network agents
-      ansible.builtin.command: "openstack --os-cloud admin network agent list --host {{ inventory_hostname_short }} -f value -c ID"
+      ansible.builtin.command:
+        argv: [openstack, --os-cloud, admin, network, agent, list,
+               --host, "{{ inventory_hostname_short }}",
+               -f, json, -c, ID, -c, Agent Type]
       register: result
       changed_when: false
+      check_mode: false
       delegate_to: "{{ groups['manager'][0] }}"
 
+    # Neutron's OVN driver rejects admin state changes on its agents
+    # ("OVN agent status cannot be updated"). They go down when the
+    # kolla services are stopped below.
     - name: Disable network agents
-      ansible.builtin.command: "openstack --os-cloud admin network agent set --disable"
+      ansible.builtin.command: "openstack --os-cloud admin network agent set --disable {{ item.ID }}"
       changed_when: false
-      loop: "{{ result.stdout_lines }}"
+      loop: "{{ result.stdout | from_json | rejectattr('Agent Type', 'match', 'OVN ') | list }}"
+      loop_control:
+        label: "{{ item.ID }} ({{ item['Agent Type'] }})"
       delegate_to: "{{ groups['manager'][0] }}"
 
     - name: Disable compute service
