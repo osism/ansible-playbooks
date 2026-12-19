@@ -52,13 +52,16 @@
       changed_when: false
       delegate_to: "{{ groups['manager'][0] }}"
 
-    - name: Stop, disable and mask service
+    # Kolla-Ansible writes its units to /etc/systemd/system, where
+    # systemctl cannot mask them: the /dev/null link would replace the
+    # unit file itself. The containers have no Docker restart policy, so
+    # a stopped and disabled unit stays down across reboots.
+    - name: Stop and disable service
       become: true
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         state: stopped
         enabled: false
-        masked: true
       loop: "{{ compute_services }}"
       when: ansible_facts.services[item] is defined
 
